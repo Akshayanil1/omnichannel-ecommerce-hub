@@ -51,14 +51,60 @@ def _create_sales_order(shopify_order):
 def update_inventory(doc, method):
     """Background worker to update Shopify inventory."""
     settings = frappe.get_single("Shopify Settings")
-    if not doc.shopify_variant_id or not settings.api_secret:
+    if not doc.shopify_variant_id or not settings.api_secret or not settings.store_url:
         return
         
-    # Logic to push inventory levels to Shopify
-    pass
+    headers = {
+        "X-Shopify-Access-Token": settings.api_secret,
+        "Content-Type": "application/json"
+    }
+    
+    payload = {
+        "inventory_item_id": doc.shopify_inventory_item_id,
+        "location_id": settings.default_location_id,
+        "available": doc.actual_qty
+    }
+    
+    requests.post(
+        f"{settings.store_url}/admin/api/2023-10/inventory_levels/set.json",
+        headers=headers,
+        json=payload
+    )
 
 def create_fulfillment(doc, method):
     """Trigger fulfillment request in Shopify when Sales Order is packed/delivered."""
-    if doc.status == "Packed" and doc.shopify_order_id:
-        # Code to hit Shopify Fulfillment API
-        pass
+    settings = frappe.get_single("Shopify Settings")
+    if doc.status == "Packed" and doc.shopify_order_id and settings.api_secret:
+        headers = {
+            "X-Shopify-Access-Token": settings.api_secret,
+            "Content-Type": "application/json"
+        }
+        
+        # Get fulfillment orders for the shopify order
+        fo_response = requests.get(
+            f"{settings.store_url}/admin/api/2023-10/orders/{doc.shopify_order_id}/fulfillment_orders.json",
+            headers=headers
+        )
+        
+        if fo_response.status_code == 200:
+            fulfillment_orders = fo_response.json().get("fulfillment_orders", [])
+            for fo in fulfillment_orders:
+                payload = {
+                    "fulfillment": {
+                        "message": "The package has been packed and is ready for shipment.",
+                        "notify_customer": True,
+                        "tracking_info": {
+                            "number": doc.tracking_number,
+                            "company": doc.shipping_provider
+                        },
+                        "line_items_by_fulfillment_order": [
+                            {"fulfillment_order_id": fo.get("id")}
+                        ]
+                    }
+                }
+                
+                requests.post(
+                    f"{settings.store_url}/admin/api/2023-10/fulfillments.json",
+                    headers=headers,
+                    json=payload
+                )
